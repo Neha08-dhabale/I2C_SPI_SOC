@@ -1,0 +1,2011 @@
+// DESIGN CODE FOR SPI PROTOCOL
+
+module spi_master(
+input clk, newd,rst,
+input [11:0] din, 
+output reg sclk,cs,mosi
+);
+
+typedef enum bit [1:0] {idle = 2'b00, enable = 2'b01, send = 2'b10, comp = 2'b11 } state_type;
+state_type state = idle;
+
+int countc = 0;
+int count = 0;
+ 
+/////////////////////////generation of sclk
+always@(posedge clk)
+begin
+if(rst == 1'b1) begin
+countc <= 0;
+sclk <= 1'b0;
+end
+else begin 
+if(countc < 10 )
+countc <= countc + 1;
+else
+begin
+countc <= 0;
+sclk <= ~sclk;
+end
+end
+end
+
+//////////////////state machine
+reg [11:0] temp;
+
+
+always@(posedge sclk)
+begin
+if(rst == 1'b1) begin
+cs <= 1'b1; 
+mosi <= 1'b0;
+end
+else begin
+case(state)
+idle:
+begin
+if(newd == 1'b1) begin
+state <= send;
+temp <= din; 
+cs <= 1'b0;
+end
+else begin
+state <= idle;
+temp <= 8'h00;
+end
+end
+
+
+send : begin
+if(count <= 11) begin
+mosi <= temp[count]; /////sending lsb first
+count <= count + 1;
+end
+else
+begin
+count <= 0;
+state <= idle;
+cs <= 1'b1;
+mosi <= 1'b0;
+end
+end
+
+
+default : state <= idle; 
+
+endcase
+end 
+end
+
+endmodule
+///////////////////////////
+ 
+module spi_slave (
+input sclk, cs, mosi,
+output [11:0] dout,
+output reg done
+);
+ 
+typedef enum bit {detect_start = 1'b0, read_data = 1'b1} state_type;
+state_type state = detect_start;
+ 
+reg [11:0] temp = 12'h000;
+int count = 0;
+ 
+always@(posedge sclk)
+begin
+ 
+case(state)
+detect_start: 
+begin
+done <= 1'b0;
+if(cs == 1'b0)
+state <= read_data;
+else
+state <= detect_start;
+end
+ 
+read_data : begin
+if(count <= 11)
+begin
+count <= count + 1;
+temp <= { mosi, temp[11:1]};
+end
+else
+begin
+count <= 0;
+done <= 1'b1;
+state <= detect_start;
+end
+ 
+end
+ 
+endcase
+end
+assign dout = temp;
+ 
+endmodule
+ 
+ 
+ 
+/////////////////////////////// 
+module top (
+input clk, rst, newd,
+input [11:0] din,
+output [11:0] dout,
+output done
+);
+ 
+wire sclk, cs, mosi;
+ 
+spi_master m1 (clk, newd, rst, din, sclk, cs, mosi);
+spi_slave s1 (sclk, cs, mosi, dout, done);
+
+ 
+endmodule
+
+interface spi_if(input bit clk);
+
+   // master signals
+  	logic	     rst;
+	logic 	     newd;
+	logic [11:0] din;
+
+   // wire signals master output to slave input
+ 	logic        sclk;
+	logic        cs;
+	logic        mosi;
+
+   // slave output sognals
+	logic [11:0] dout;
+	logic        done;
+
+  clocking cb_spi_driver @(posedge clk);
+	output rst;
+	output din;
+	output newd;
+	input done;
+  endclocking
+
+  clocking cb_spi_monitor @(posedge clk);
+	input sclk;
+	input cs;
+	input mosi;
+	input dout;
+	input done;
+	input din;
+  endclocking
+
+  modport drv_mp(clocking cb_spi_driver);
+  modport mon_mp(clocking cb_spi_monitor);
+endinterface
+
+interface i2c_if (input clk);
+
+  logic           rst;
+  logic           wr;
+  logic   [6:0]   addr;
+  logic   [7:0]   din;
+  logic   [7:0]   datard;
+  logic           done;
+  
+endinterface
+
+
+module i2c_mem(
+    input clk, rst, wr,
+    input [6:0] addr,
+    input [7:0] din,
+    output  [7:0] datard,
+    output reg done
+);
+
+wire sda;
+reg scl;
+reg [7:0] addrt;
+reg [7:0] temprd;
+reg en;
+reg sdat;
+integer count = 0;
+ 
+reg [7:0] mem [128];
+integer countn = 0;
+reg [7:0] addrn, data_rd, datan;
+reg sdan;
+reg update;  
+  
+typedef enum bit [3:0] {idle = 0, start = 1, send_addr = 2, get_ack1 = 3, send_data = 4, get_ack2= 5, read_data = 6, complete = 7, get_addr = 8, send_ack1 = 9, get_data = 10, send_ack2 = 11 } state_type;
+state_type state, nstate;
+ 
+/////////////////////////////////////MASTER////////////////////////////////
+ 
+always@(posedge clk)begin
+    if(rst)begin
+        addrt <= 0;
+        temprd <= 0;
+        en <= 0;
+        sdat <= 0;
+        count <= 0;
+    end
+    else begin
+        case(state) 
+
+            idle: begin
+            en    <= 1'b1;
+            scl   <= 1'b1;
+            sdat  <= 1'b1;
+            state <= start;
+            count <= 0;
+            done <= 1'b0;
+            temprd <= 0;
+            end
+    
+            start: begin
+            sdat  <= 1'b0;
+            addrt <= {addr,wr};
+            state <= send_addr;
+            end
+ 
+            send_addr: begin
+                if(count <= 7) begin
+                    sdat <= addrt[count];
+                    count <= count + 1;
+                end
+                else begin
+                    state <= get_ack1;
+                    count <= 0;
+                    en    <= 1'b0;
+                end 
+            end
+ 
+            get_ack1: begin
+                if(sda == 1'b0)begin
+                    if(wr == 1'b1)begin
+                        state <= send_data;
+                        en    <= 1'b1;
+                    end
+                    else if (wr == 1'b0 )begin
+                        state <= read_data;
+                        en    <= 1'b0;
+                    end
+                end
+                else
+                    state <= get_ack1;
+            end
+            
+            send_data: begin
+                if(count <= 7) begin
+                    sdat <= din[count];
+                    count <= count + 1;
+                end
+                else begin
+                    state <= get_ack2;
+                    count <= 0;
+                    en    <= 1'b0;
+                end 
+            end
+            
+            get_ack2: begin
+                if(sda == 1'b0)
+                    state <= complete;
+                    else
+                        state <= get_ack2;
+            end
+ 
+            read_data: begin
+                if(count <= 9) begin
+                    //temprd[count] <= sda;
+                    temprd[7:0] <= {sda,temprd[7:1]}; 
+                    count <= count + 1;
+                end
+                else begin
+                    state <= complete;
+                    count <= 0;
+                end 
+            end
+ 
+            complete: begin
+                if(update) begin
+                    done <= 1'b1;
+                    state <= idle;
+                end
+                else
+                    state <= complete;
+            end
+            
+            default : state <= idle;
+        endcase
+    end
+end
+ 
+
+
+////////////////////////////////////SLAVE///////////////////////////////////////
+ 
+ 
+ 
+always@(posedge clk)begin
+    if(rst)begin
+        for(int i = 0; i< 128; i++)begin
+            mem[i] <= 0;
+        end
+        
+        addrn  <= 0;
+        datan  <= 0;
+        update <= 0;
+    end
+    else begin
+        case(nstate)
+            idle: begin
+                addrn  <= 0;
+                datan  <= 0;
+                update <= 0;
+                data_rd <= 0;
+                
+                if(scl && sdat)
+                    nstate <= start;
+                else
+                    nstate <= idle;
+            end   
+            
+            start: begin
+                if(scl && !sdat)
+                    nstate <= get_addr;
+                else
+                    nstate <= start; 
+            end
+     
+            get_addr: begin 
+                if(countn <= 7) begin
+                    addrn[countn] <= sdat;
+                    countn <= countn + 1;
+                end
+                else begin
+                    nstate  <= send_ack1;
+                    countn <= 0;
+                    if(addrn[0] == 1'b0)begin
+                        data_rd <= mem[addrn[7:1]];
+                    end
+                end
+            end 
+     
+            send_ack1:begin 
+                sdan <= 1'b0;
+                if(addrn[0] == 1'b1 && state == send_data)begin 
+                    nstate <= get_data;
+                end
+                else if(addrn[0] == 1'b0 && state == read_data)
+                    nstate <= send_data;
+                else
+                    nstate <= send_ack1;
+            end
+     
+            get_data: begin
+                if(countn <= 7) begin
+                    datan[countn] <= sdat;
+                    countn <= countn + 1;
+                end
+                else begin
+                    nstate  <= send_ack2;
+                    countn <= 0;
+                    mem[addrn[7:1]] <= datan;
+                end
+            end
+    
+    
+            send_ack2:begin 
+                sdan  <= 1'b0;
+                nstate <= complete; 
+            end
+    
+    
+            send_data: begin
+                if(countn <= 7) begin
+                    sdan   <= data_rd[countn];
+                    countn <= countn + 1;
+                end
+                else begin
+                    nstate  <= complete;
+                    countn <= 0;
+                end
+            end
+            
+            complete : begin
+                update  <= 1'b1;
+                nstate  <= idle; 
+            end
+        default: nstate <= idle; 
+        endcase
+    end 
+end
+////////////////////////////////////////////////////////////////////////
+ 
+assign sda = (en == 1'b1) ? sdat : sdan;
+assign datard = temprd;
+
+endmodule
+
+`include "i2c_rtl.sv"
+`include "spi_rtl.sv"
+
+module soc_top (
+  input  logic clk, rst_n,
+  
+  // I2C control
+  input  logic wr,
+  input  logic [6:0] addr,
+  input  logic [7:0] din,
+  output logic [7:0] datard,
+  output logic i2c_done,
+  
+  // SPI control  
+  input  logic newd,
+  input  logic [11:0] spi_din,
+  output logic [11:0] dout,
+  output logic spi_done
+);
+
+  // Reset conversion (your modules expect active HIGH rst)
+  //logic rst;
+  //assign rst = ~rst_n;
+
+ 
+  i2c_mem u_i2c_mem (
+    .clk(clk),
+    .rst(rst),
+    .wr(wr),
+    .addr(addr),
+    .din(din),
+    .datard(datard),
+    .done(i2c_done)
+  );
+
+  top u_spi_top (
+    .clk(clk),
+    .rst(rst),
+    .newd(newd),
+    .din(spi_din),
+    .dout(dout),
+    .done(spi_done)
+  );
+
+endmodule
+
+module spi_assertions (
+    input logic clk,
+    input logic rst,
+    input logic sclk,
+    input logic cs,
+    input logic mosi,
+    input logic newd,
+    input logic [1:0] state // Mapping to your state_type
+);
+
+       		 // 1. CS must be low during data transfer
+   		 // Logic: If state is 'send' (2'b10), cs must be 0.
+
+       property p_cs_low_during_send;
+        @(posedge clk) (state == 2'b10) |-> (cs == 1'b0);
+    endproperty
+    assert_cs_low: assert property(p_cs_low_during_send)
+                   else $error("SVA Error: CS went HIGH during SEND state!");
+
+      		 // 2. No SCLK in reset condition
+   		 // Logic: While rst is active, sclk must remain at its reset value (0).
+  
+    property p_no_sclk_in_reset;
+        @(posedge clk) $fell(rst) |-> (sclk == 1'b0);
+    endproperty
+    assert_no_sclk_reset: assert property(p_no_sclk_in_reset)
+                          else $error("SVA Error: SCLK toggled while RST was active!");
+
+   		    // 3. Correct number of clk cycles per transfer
+   		 // Logic: From the moment CS falls until it rises, 
+   		 // should have exactly 12 posedges of SCLK.
+      
+	property p_twelve_bit_transfer;
+    		@(posedge sclk) 
+   	 $fell(cs) |-> (cs == 0)[*13] ##1 $rose(cs);
+	endproperty
+
+	assert_12_bits: assert property(p_twelve_bit_transfer)
+                else $error("SVA Error: CS was not low for exactly 12 bits!");
+	
+
+property p_newd_starts_transfer;
+    @(posedge sclk) disable iff (rst)
+    (state == 2'b00 && newd == 1'b1) |=> (state == 2'b10);
+endproperty
+
+assert_newd_trigger: assert property(p_newd_starts_transfer)
+                     else $error("SVA Error: newd=1 failed to trigger SEND state!");
+
+
+
+   
+		    // 4. Reset to Idle check 
+ /*     
+ property p_reset_to_idle;
+        @(posedge clk) rst |=> (state == 2'b00);
+    endproperty
+    assert_reset_idle: assert property(p_reset_to_idle)
+                       else $error("SVA Error: System did not return to IDLE state on reset!");
+
+*/
+
+endmodule
+`ifndef SPI_COV
+`define SPI_COV
+
+class spi_cov extends uvm_subscriber #(spi_transaction);
+  `uvm_component_utils(spi_cov)
+
+  // Data variables to sample
+  logic [11:0] din;
+  logic        newd;
+  logic        rst;
+ logic 		cs;
+
+  covergroup spi_cg;
+    option.per_instance = 1;
+
+    // 1. Fixed DIN (Added a 'default' bin to catch anything outside your ranges)
+    cp_din: coverpoint din {
+      bins low_range  = {[12'h000 : 12'h320]};
+      bins mid_range  = {[12'h321 : 12'h7D0]};
+      bins high_range = {[12'h7D1 : 12'hFFF]}; 
+    }
+/*
+    // 2. Fixed NEWD: Use individual bins to see exactly what is missing
+    cp_newd: coverpoint newd {
+      bins idle         = {0};
+      bins active       = {1};
+      bins pos_edge     = (0 => 1);
+      bins neg_edge     = (1 => 0);
+    }
+*/
+    // 3. Fixed RST: Use explicit casting to bit to avoid "non-integral" errors
+    cp_rst: coverpoint bit'(rst) {
+      bins rst_active   = {1}; 
+      bins rst_inactive = {0};
+    }
+  endgroup
+
+  function new(string name = "spi_cov", uvm_component parent);
+    super.new(name, parent);
+    spi_cg = new();
+  endfunction
+
+  // The write method called by the monitor's analysis port
+  virtual function void write(spi_transaction t);
+    this.din  = t.din;
+    this.newd = t.newd;
+    this.rst  = t.rst;
+    spi_cg.sample();
+  endfunction
+
+endclass
+
+`endif
+class soc_vbase_seq extends uvm_sequence #(uvm_sequence_item);
+	`uvm_object_utils(soc_vbase_seq)
+
+i2c_sequencer seqrh;
+spi_sequencer seqr;
+
+//soc_virtual_sequencer vsqrh;
+`uvm_declare_p_sequencer(soc_virtual_sequencer)
+//i2c_reset seq_rst;
+i2c_seqs seqh;
+spi_sequence seq;
+spi_seq1 seq1;
+
+env_config ecfg;
+
+function new(string name="soc_vbase_seq");
+	super.new(name);
+endfunction
+
+task body();
+
+if(!uvm_config_db #(env_config)::get(null, get_full_name(), "env_config", ecfg))
+	`uvm_fatal("CONFIG", "cannot get() ecfg from uvm_config_db. have you set() it?")
+
+/*
+  assert($cast(vsqrh,m_sequencer)) else begin
+    `uvm_error("BODY", "Error in $cast of virtual sequencer")
+  end
+*/
+seqrh=p_sequencer.seqrh;
+seqr=p_sequencer.seqr;
+
+
+endtask
+endclass
+
+
+class my_vseqs extends soc_vbase_seq;
+
+`uvm_object_utils(my_vseqs)
+i2c_seqs seqh;
+spi_sequence seq;
+
+function new(string name="my_vseqs");
+	super.new(name);
+endfunction
+
+task body();
+	super.body();
+	seqh=i2c_seqs::type_id::create("seqh");
+	seq=spi_sequence::type_id::create("seq");
+
+	`uvm_info("MY_VSEQ", "Starting I2C-SPI WRITE SEQUENCE", UVM_NONE)
+
+	fork
+	seqh.start(seqrh);
+	seq.start(seqr);
+	join
+
+	`uvm_info("VSEQ", "I2C-SPI WRITE sequence finished!", UVM_NONE)
+
+endtask
+
+endclass
+
+
+/*
+class spi_vsequence extends soc_vbase_seq;
+
+`uvm_object_utils(spi_vsequence)
+spi_sequence seq;
+
+
+function new(string name="spi_vsequence");
+	super.new(name);
+endfunction
+
+task body();
+	super.body();
+	`uvm_info("SPI_VSEQ", "Starting SPI WRITE sequence", UVM_NONE)
+	
+		`uvm_info("VSEQ", "SPI WRITE sequence finished!", UVM_NONE)
+	endtask
+
+endclass
+*/
+
+class my_vsequence1 extends soc_vbase_seq;
+
+`uvm_object_utils(my_vsequence1)
+spi_seq1 seq1;
+seq_read seqh1;
+
+function new(string name="my_vsequence1");
+	super.new(name);
+endfunction
+
+task body();
+	super.body();
+	seq1=spi_seq1::type_id::create("seq1");
+	seqh1=seq_read::type_id::create("seqh1");
+	`uvm_info("SPI_VSEQ1", "Starting SPI LOW RANGE & I2C READ sequence", UVM_NONE)
+		fork
+		seq1.start(seqr);
+		seqh1.start(seqrh);
+		join
+`uvm_info("VSEQ1", "SPI LOW RANGE & I2C READ sequence finished!", UVM_NONE)
+	endtask
+
+endclass
+
+class my_vsequence2 extends soc_vbase_seq;
+
+`uvm_object_utils(my_vsequence2)
+spi_seq2 seq2;
+i2c_write_read_seqs seqh2;
+
+function new(string name="my_vsequence2");
+	super.new(name);
+endfunction
+
+task body();
+	super.body();
+	seq2=spi_seq2::type_id::create("seq2");
+	seqh2=i2c_write_read_seqs::type_id::create("seqh2");
+	`uvm_info("SPI_VSEQ2", "Starting SPI MID RANGE & I2C WRITE/READ sequence", UVM_NONE)
+	fork
+		seq2.start(seqr);
+		seqh2.start(seqrh);
+	join
+
+`uvm_info("VSEQ2", "SPI MID RANGE & I2C WRITE/READ sequence finished!", UVM_NONE)
+	endtask
+
+endclass
+
+class my_vsequence3 extends soc_vbase_seq;
+
+`uvm_object_utils(my_vsequence3)
+i2c_seqs seqh;
+seq_read seqh1;
+
+
+function new(string name="my_vsequence3");
+	super.new(name);
+endfunction
+
+task body();
+	super.body();
+	seqh=i2c_seqs::type_id::create("seqh");
+	seqh1=seq_read::type_id::create("seqh1");
+	`uvm_info("SPI_VSEQ1", "Starting I2C WRITE & I2C READ sequence", UVM_NONE)
+		fork
+			begin
+		seqh.start(seqrh);
+			end
+			begin
+		seqh1.start(seqrh);
+			end
+		join
+`uvm_info("VSEQ3", "I2C WRITE & I2C READ sequence finished!", UVM_NONE)
+	endtask
+
+endclass
+
+
+
+class spi_vsequence5 extends soc_vbase_seq;
+
+`uvm_object_utils(spi_vsequence5)
+spi_seq5 seq5;
+
+
+function new(string name="spi_vsequence5");
+	super.new(name);
+endfunction
+
+task body();
+	super.body();
+	seq5=spi_seq5::type_id::create("seq5");
+	`uvm_info("SPI_VSEQ5", "Starting SPI MAX RANGE sequence", UVM_NONE)
+	
+		seq5.start(seqr);
+`uvm_info("VSEQ5", "SPI MAX RANGE sequence finished!", UVM_NONE)
+	endtask
+
+endclass
+
+
+
+class spi_scb extends uvm_scoreboard;
+	`uvm_component_utils(spi_scb)
+ uvm_analysis_imp #(spi_transaction,spi_scb) sb_imp;
+
+ int total_transaction;
+ int match_transaction;
+ int mismatch_transaction;
+ 
+ function new(string name,uvm_component parent);
+	super.new(name,parent);
+	sb_imp = new("sb_imp",this);
+ endfunction
+
+ function void write(spi_transaction tx);
+	`uvm_info(get_type_name(),$sformatf("Scoreboard received data din = %0h dout = %0h", tx.din,tx.dout), UVM_LOW)
+	total_transaction++;
+	if(tx.din == tx.dout) begin
+		match_transaction++;
+		`uvm_info(get_type_name(),$sformatf("SPI Transaction data match din = %0h dout = %0h",tx.din,tx.dout),UVM_LOW)
+	end
+	else begin
+		mismatch_transaction++;
+		`uvm_error(get_type_name(),$sformatf("SPI transaction data mismatch din = %0h dout = %0h",tx.din,tx.dout)) end
+
+ endfunction
+
+ function void report_phase(uvm_phase phase);
+	`uvm_info(get_type_name(),"=================== SPI SCOREBOARD SUMMARY =========================",UVM_NONE)
+	`uvm_info(get_type_name(),$sformatf("Total transaction = %0d",total_transaction),UVM_NONE)
+	`uvm_info(get_type_name(),$sformatf("Matched transaction = %0d",match_transaction),UVM_NONE)
+	`uvm_info(get_type_name(),$sformatf("Mismatched transaction = %0d",mismatch_transaction),UVM_NONE)
+	`uvm_info(get_type_name(),"=================== SPI SCOREBOARD SUMMARY =========================",UVM_NONE)
+
+ endfunction
+endclass
+
+class soc_virtual_sequencer extends uvm_sequencer#(uvm_sequence_item);
+	`uvm_component_utils(soc_virtual_sequencer)
+
+i2c_sequencer seqrh;
+spi_sequencer seqr;
+
+env_config ecfg;
+
+function new(string name="soc_virtual_sequencer",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+function void build_phase(uvm_phase phase);
+	super.build_phase(phase);
+
+	 if(!uvm_config_db #(env_config)::get(this,"","env_config",ecfg))
+		`uvm_fatal("CONFIG","cannot get() m_cfg from uvm_config_db. Have you set() it?")
+endfunction
+endclass
+
+module tb_top();
+
+
+import test_pkg::*;
+import uvm_pkg::*;
+`include "uvm_macros.svh"
+//i2c_if vif;
+
+
+reg clk;
+
+initial begin
+	clk=0;
+	vif.rst=1;
+	#50;
+	vif.rst=0;
+end
+
+
+initial begin 
+    clk = 0 ;
+    forever begin
+    clk = #10ns ~clk ;
+    end 
+end 
+
+i2c_if vif (clk);
+spi_if spif (clk);
+
+//soc_top DUV (.cif0(vif),.cif1(spif));
+
+soc_top DUV (
+        .clk      (clk),
+        .rst_n    (rst_n),
+        // I2C Pin Mapping
+        .wr       (vif.wr),
+        .addr     (vif.addr),
+        .din      (vif.din),
+        .datard   (vif.datard),
+        .i2c_done (vif.done),
+        // SPI Pin Mapping
+        .newd     (spif.newd),
+        .spi_din  (spif.din),
+        .dout     (spif.dout),
+        .spi_done (spif.done)
+    );
+
+bind spi_master spi_assertions u_spi_assert_bind (
+        .clk   (clk),
+        .rst   (rst),
+        .sclk  (sclk),
+        .cs    (cs),
+        .mosi  (mosi),
+        .newd  (newd),
+        .state (state) // This binds directly to the internal state of spi_master
+    );
+
+
+initial begin
+		//$dumpfile("dump.vcd");
+	//	$dumpvars;	
+		uvm_config_db#(virtual i2c_if)::set(null,"*","vif",vif);
+		uvm_config_db#(virtual spi_if)::set(null,"*","spi_vif",spif);
+
+		run_test();
+	end
+	i2c_mem DUT_I2C (.clk(clk),.rst(vif.rst),.wr(vif.wr),.addr(vif.addr),.din(vif.din),.datard(vif.datard),.done(vif.done));
+	top DUT_SPI (.clk(clk),.rst(spif.rst),.newd(spif.newd),.din(spif.din),.dout(spif.dout),.done(spif.done));
+
+endmodule
+class env extends uvm_env;
+
+`uvm_component_utils(env)
+
+spi_scb spi_sb;
+i2c_scoreboard i2c_sb;
+spi_cov covh;
+spi_agent agent;
+i2c_agent agnth;
+env_config ecfg;
+soc_virtual_sequencer vsqrh;
+
+
+function new(string name="env",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+function void build_phase(uvm_phase phase);
+super.build_phase(phase);
+
+if(!uvm_config_db #(env_config)::get(this,"","env_config",ecfg))
+                `uvm_fatal("CONFIG","cannot get() ecfg from uvm_config_db. Have you set() it?")
+                if(ecfg.has_i2c_agent) begin
+		agnth=i2c_agent::type_id::create("agnth",this);
+
+		end
+		
+		if(ecfg.has_spi_agent)begin
+		agent=spi_agent::type_id::create("agent",this);
+		
+		end
+
+		vsqrh = soc_virtual_sequencer::type_id::create("vsqrh", this);
+
+		if(ecfg.has_scoreboard)begin
+		spi_sb=spi_scb::type_id::create("spi_sb",this);
+		i2c_sb=i2c_scoreboard::type_id::create("i2c_sb",this);
+		end
+
+		if(ecfg.has_functional_coverage)begin
+		covh=spi_cov::type_id::create("covh",this);
+		end
+endfunction
+function void connect_phase(uvm_phase phase);
+    super.connect_phase(phase);
+
+
+	if(ecfg.has_i2c_agent) begin
+            vsqrh.seqrh = agnth.seqrh; // Pointing to I2C sequencer
+        end
+        
+        if(ecfg.has_spi_agent) begin
+            vsqrh.seqr = agent.seqr;    // Pointing to SPI sequencer
+        end
+
+    // Only connect if scoreboards and agents exist
+    if(ecfg.has_scoreboard) begin
+        
+        // Connect SPI Agent to SPI Scoreboard
+        if(ecfg.has_spi_agent) begin
+            // Assuming the monitor port name is 'monitor_port'
+            agent.mon.mon_ap.connect(spi_sb.sb_imp);
+		
+        end
+	
+
+        // Connect I2C Agent to I2C Scoreboard
+        if(ecfg.has_i2c_agent) begin
+            // Assuming the monitor port name is 'monitor_port'
+            agnth.monh.mon_port.connect(i2c_sb.sb_imp);
+        end
+ end
+
+
+	if(ecfg.has_functional_coverage)begin
+		`uvm_info(get_type_name(),"cov connected",UVM_LOW)
+	agent.mon.mon_ap.connect(covh.analysis_export);
+	end
+
+
+        
+   endfunction
+endclass
+
+
+class i2c_scoreboard extends uvm_scoreboard;
+
+`uvm_component_utils(i2c_scoreboard)
+
+i2c_xtn xtn;
+
+uvm_analysis_imp #(i2c_xtn,i2c_scoreboard)sb_imp;
+
+	int unsigned passed_cases = 0;
+  	int unsigned failed_cases = 0;
+
+  	logic [7:0] ref_mem[128] = '{default:0};
+  	logic [7:0] ref_dout;
+
+function new(string name="i2c_scoreboard",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+function void build_phase(uvm_phase phase);
+	sb_imp=new("sb_imp",this);
+endfunction
+
+function void write(i2c_xtn xtn);
+       //xtn= t;
+	//`uvm_info("SCOREBOARD", $sformatf("GOT: wr=%0h addr=%0h", xtn.wr, xtn.addr), UVM_NONE)
+        if (xtn.rst == 1)
+        begin
+            `uvm_info(get_type_name(), "SYSTEM RESET DETECTED NOW", UVM_NONE);
+	return;
+        end
+        //else begin
+          if (xtn.wr == 1)  //write operation
+            begin
+                ref_mem[xtn.addr] = xtn.din;			//store in ref model
+		passed_cases++;
+//	`uvm_info(get_type_name(), $sformatf("WRITE: addr=%0h din=%02h PASSED:%0h", xtn.addr, xtn.din, passed_cases), UVM_NONE)
+	return;
+            end
+
+           // else begin //read operation
+		if (!xtn.wr) begin
+                    ref_dout = ref_mem[xtn.addr];		//get expected value from ref model
+                    if (ref_dout == xtn.datard)			//compare:expected vs actual dut output
+                    begin
+                        passed_cases++;
+                        `uvm_info(get_type_name(), $sformatf("PASSED CASE: %0h", passed_cases), UVM_NONE)
+                      //  `uvm_info(get_type_name(), $sformatf("ref_dout: %0h", ref_dout), UVM_NONE)
+                      //  `uvm_info(get_type_name(), $sformatf("xtn.datard: %0h", xtn.datard), UVM_NONE)
+                    end
+                    else begin
+                        failed_cases++;
+                        `uvm_info(get_type_name(), $sformatf("FAILED CASE: %0h", failed_cases), UVM_NONE)
+                   //  `uvm_info(get_type_name(), $sformatf("ref_dout: %0h xtn.datard: %0h ", ref_dout, xtn.datard ), UVM_NONE)
+                    end
+               // end
+        end
+      
+    endfunction
+function void extract_phase(uvm_phase phase);
+  super.extract_phase(phase);
+    `uvm_info(get_type_name(), $sformatf("PASSED CASE: %0h", passed_cases), UVM_NONE)
+    `uvm_info(get_type_name(), $sformatf("FAILED CASE: %0h", failed_cases), UVM_NONE)
+endfunction
+
+
+
+endclass
+class env_config extends uvm_object;
+
+bit has_i2c_agent=1;
+bit has_spi_agent=1;
+
+
+bit has_scoreboard=1;
+bit has_functional_coverage=1;
+
+`uvm_object_utils(env_config)
+
+function new(string name="env_config");
+	super.new(name);
+endfunction
+
+endclass
+
+
+class test extends uvm_test;
+`uvm_component_utils(test)
+
+env envh;
+env_config ecfg;
+bit has_spi_agent=1;
+bit has_i2c_agent=1;
+bit has_scoreboard=1;
+
+i2c_reset seq_rst;
+i2c_seqs seqh;
+spi_sequence seq;
+//soc_vbase_seq v_seq;
+
+function new(string name="test",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+
+virtual function void build_phase(uvm_phase phase);
+	super.build_phase(phase);
+	ecfg=env_config::type_id::create("ecfg",this);
+	envh=env::type_id::create("env",this);
+
+ 	uvm_config_db#(env_config)::set(this,"*","env_config",ecfg);
+
+			//	seq_rst=i2c_reset::type_id::create("seq_rst");
+			//	seqh=i2c_seqs::type_id::create("seqh");
+			//	seq = spi_sequence::type_id::create("seq");	
+
+		
+endfunction
+		
+
+function void end_of_elaboration_phase(uvm_phase phase);
+    super.end_of_elaboration_phase(phase);
+    `uvm_info("TOPOLOGY", "=== UVM HIERARCHY ===", UVM_LOW)
+    uvm_top.print_topology();  // Prints full tree
+  endfunction
+endclass
+
+/*
+class my_test extends test;
+`uvm_component_utils(my_test)
+
+//my_vseqs v_seq;
+
+function new(string name="my_vseqs",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+task run_phase(uvm_phase phase);
+my_vseqs v_seq;
+spi_vsequence spi_vseq;
+spi_vsequence1 spi_vseq1;
+spi_vsequence2 spi_vseq2;
+spi_vsequence5 spi_vseq5;
+`uvm_info("TEST", "=== RUN_PHASE STARTED ===", UVM_LOW)  
+super.run_phase(phase);	
+	phase.raise_objection(this,"TEST STARTED");
+		 begin
+				`uvm_info("TEST", "STARTING SEQUENCE...", UVM_NONE)
+			//	seq_rst.start(envh.agnth.seqrh);
+			//	seqh.start(envh.agnth.seqrh);
+ 			//	seq.start(envh.agent.sqr);
+				fork
+				`uvm_info("TEST", "STARTING VIRTUAL SEQUENCE...", UVM_NONE)	
+					begin
+						v_seq = my_vseqs::type_id::create("v_seq");
+						v_seq.start(envh.vsqrh);
+					end
+					begin
+						spi_vseq=spi_vsequence::type_id::create("spi_vseq");
+						spi_vseq.start(envh.vsqrh);
+					end
+					begin
+						spi_vseq1=spi_vsequence1::type_id::create("spi_vseq1");
+						spi_vseq1.start(envh.vsqrh);
+					end
+					begin
+						spi_vseq2=spi_vsequence2::type_id::create("spi_vseq2");
+						spi_vseq2.start(envh.vsqrh);
+					end
+					begin
+						spi_vseq5=spi_vsequence5::type_id::create("spi_vseq5");
+						spi_vseq5.start(envh.vsqrh);
+					end
+
+				join
+			//	#100ns;
+			end
+	 phase.phase_done.set_drain_time(this, 50ns);
+	phase.drop_objection(this,"TEST FINISHED");
+endtask
+endclass
+*/
+
+
+
+
+class my_test extends test;
+`uvm_component_utils(my_test)
+
+//my_vseqs v_seq;
+
+function new(string name="my_vseqs",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+task run_phase(uvm_phase phase);
+my_vseqs v_seq;
+`uvm_info("TEST", "=== RUN_PHASE STARTED ===", UVM_LOW)  
+super.run_phase(phase);	
+	phase.raise_objection(this,"TEST STARTED");
+		 begin
+				`uvm_info("TEST", "STARTING SEQUENCE...", UVM_NONE)
+			//	seq_rst.start(envh.agnth.seqrh);
+			//	seqh.start(envh.agnth.seqrh);
+ 			//	seq.start(envh.agent.sqr);
+				
+				`uvm_info("TEST", "STARTING VIRTUAL SEQUENCE...", UVM_NONE)	
+					begin
+						v_seq = my_vseqs::type_id::create("v_seq");
+						v_seq.start(envh.vsqrh);
+					end
+			//	#100ns;
+			end
+	 phase.phase_done.set_drain_time(this, 50ns);
+	phase.drop_objection(this,"TEST FINISHED");
+endtask
+endclass
+
+
+class my_test1 extends test;
+`uvm_component_utils(my_test1)
+
+//my_vseqs v_seq;
+
+function new(string name="my_test1",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+task run_phase(uvm_phase phase);
+my_vsequence1 v_seq1;
+`uvm_info("TEST1", "=== RUN_PHASE STARTED ===", UVM_LOW)  
+super.run_phase(phase);	
+	phase.raise_objection(this,"TEST STARTED");
+		 begin
+				`uvm_info("TEST", "STARTING SEQUENCE...", UVM_NONE)
+			//	seq_rst.start(envh.agnth.seqrh);
+			//	seqh.start(envh.agnth.seqrh);
+ 			//	seq.start(envh.agent.sqr);
+				
+				`uvm_info("TEST", "STARTING VIRTUAL SEQUENCE...", UVM_NONE)	
+					begin
+						v_seq1 = my_vsequence1::type_id::create("v_seq1");
+						#50;
+						v_seq1.start(envh.vsqrh);
+					end
+			//	#100ns;
+			end
+	 phase.phase_done.set_drain_time(this, 50ns);
+	phase.drop_objection(this,"TEST FINISHED");
+endtask
+endclass
+
+class my_test2 extends test;
+`uvm_component_utils(my_test2)
+
+//my_vseqs v_seq;
+
+function new(string name="my_test2",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+task run_phase(uvm_phase phase);
+my_vsequence2 v_seq2;
+
+`uvm_info("TEST2", "=== RUN_PHASE STARTED ===", UVM_LOW)  
+super.run_phase(phase);	
+	phase.raise_objection(this,"TEST STARTED");
+		 begin
+				`uvm_info("TEST", "STARTING SEQUENCE...", UVM_NONE)
+			//	seq_rst.start(envh.agnth.seqrh);
+			//	seqh.start(envh.agnth.seqrh);
+ 			//	seq.start(envh.agent.sqr);
+				
+				`uvm_info("TEST", "STARTING VIRTUAL SEQUENCE...", UVM_NONE)	
+					begin
+						v_seq2 = my_vsequence2::type_id::create("v_seq2");
+						v_seq2.start(envh.vsqrh);
+					end
+			//	#100ns;
+			end
+	 phase.phase_done.set_drain_time(this, 50ns);
+	phase.drop_objection(this,"TEST FINISHED");
+endtask
+endclass
+
+
+class my_test3 extends test;
+`uvm_component_utils(my_test3)
+
+//my_vseqs v_seq;
+
+function new(string name="my_test3",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+task run_phase(uvm_phase phase);
+my_vsequence3 v_seq3;
+`uvm_info("TEST1", "=== RUN_PHASE STARTED ===", UVM_LOW)  
+super.run_phase(phase);	
+	phase.raise_objection(this,"TEST STARTED");
+		 begin
+				`uvm_info("TEST", "STARTING SEQUENCE...", UVM_NONE)
+			//	seq_rst.start(envh.agnth.seqrh);
+			//	seqh.start(envh.agnth.seqrh);
+ 			//	seq.start(envh.agent.sqr);
+				
+				`uvm_info("TEST", "STARTING VIRTUAL SEQUENCE...", UVM_NONE)	
+					begin
+						v_seq3 = my_vsequence3::type_id::create("v_seq3");
+						#50;
+						v_seq3.start(envh.vsqrh);
+					end
+			//	#100ns;
+			end
+	 phase.phase_done.set_drain_time(this, 50ns);
+	phase.drop_objection(this,"TEST FINISHED");
+endtask
+endclass
+
+package test_pkg;
+
+import uvm_pkg::*;
+
+`include "uvm_macros.svh"
+
+`include "i2c_xtn.sv"
+//`include "i2c_seqs.sv"
+`include "i2c_base_sequence.sv"
+`include "i2c_reset_sequence.sv"
+`include "i2c_write_sequence.sv"
+`include "i2c_read.sv"
+`include "i2c_write_read.sv"
+`include "env_config.sv"
+`include "i2c_sequencer.sv"
+`include "i2c_driver.sv"
+`include "i2c_monitor.sv"
+`include "i2c_agent.sv"
+
+`include "spi_transaction.sv"
+`include "spi_sequencer.sv"
+`include "spi_base_sequence.sv"
+`include "spi_seq1.sv"
+`include "spi_seq2.sv"
+`include "spi_seq5.sv"
+`include "spi_driver.sv"
+`include "spi_monitor.sv"
+`include "spi_agent.sv"
+
+`include "soc_virtual_sequencer.sv"
+`include "soc_virtual_sequences.sv"
+
+`include "spi_scoreboard.sv"	
+`include "i2c_scoreboard.sv"
+`include "spi_cov.sv"
+
+`include "env.sv"
+
+`include "test.sv"
+
+
+endpackage
+class i2c_agent extends uvm_agent;
+`uvm_component_utils(i2c_agent)
+
+i2c_monitor monh;
+i2c_driver drvh;
+i2c_sequencer seqrh;
+
+function new(string name="i2c_agent",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+
+virtual function void build_phase(uvm_phase phase);
+
+	super.build_phase(phase);
+
+	drvh=i2c_driver::type_id::create("drvh",this);
+	monh=i2c_monitor::type_id::create("monh",this);
+	seqrh=i2c_sequencer::type_id::create("seqrh",this);
+endfunction
+
+
+virtual function void connect_phase(uvm_phase phase);
+	super.connect_phase(phase);
+	`uvm_info("DEBUG", $sformatf("Hello from i2c agent connect phase"), UVM_NONE)
+	drvh.seq_item_port.connect(seqrh.seq_item_export);
+endfunction
+
+endclass
+class i2c_sequencer extends uvm_sequencer #(i2c_xtn);
+`uvm_component_utils(i2c_sequencer)
+
+function new(string name="i2c_sequencer",uvm_component parent);
+	super.new(name,parent);
+endfunction
+
+endclass
+
+class i2c_seqs_base extends uvm_sequence #(i2c_xtn);
+`uvm_object_utils(i2c_seqs_base)
+
+function new(string name="i2c_seqs_base");
+	super.new(name);
+endfunction
+endclass
+
+class i2c_reset extends i2c_seqs_base;
+i2c_xtn xtn;
+
+`uvm_object_utils(i2c_reset)
+
+function new (string name = "i2c_reset");
+    super.new(name);
+endfunction
+
+  task pre_body();
+        xtn = i2c_xtn::type_id::create("xtn");
+    endtask
+
+    task body();
+            start_item(xtn);
+            void'(xtn.randomize() with {
+                                  rst == 1;});
+            finish_item(xtn);
+    
+    endtask
+
+  endclass
+
+
+
+class i2c_write_read_seqs extends i2c_seqs_base;
+
+	`uvm_object_utils(i2c_write_read_seqs)
+ 
+// queue to store the address
+
+bit [6:0] addr_q[$];
+ 
+function new(string name = "i2c_write_read_seqs");
+
+	super.new(name);
+
+endfunction
+ 
+virtual task body();
+ 
+	do_write(300);
+
+	do_read();	
+
+endtask
+ 
+// write task
+
+task do_write(int num_xtn);
+
+    i2c_xtn xtn; 
+
+    repeat(num_xtn) begin
+
+	xtn = i2c_xtn::type_id::create("xtn");
+ 
+	start_item(xtn);
+ 
+	assert(xtn.randomize() with { 
+
+		addr inside {[7'h00 : 7'h3F]};  // address ranges from 0 to 63
+
+		din inside {[8'h00 : 8'h7F]};   // din data ranges from 0 to 127
+
+		wr == 1'b1;
+
+		//rst == 1'b0;
+
+		});
+
+	finish_item(xtn);
+ 
+	addr_q.push_back(xtn.addr);
+ 
+	`uvm_info(get_type_name(),$sformatf("[WRITE] addr=%0h din=%0h",xtn.addr,xtn.din),UVM_LOW)
+
+    end
+ 
+endtask
+ 
+task do_read();
+
+     i2c_xtn xtn;
+
+     foreach(addr_q[i]) begin
+
+	xtn=i2c_xtn::type_id::create("xtn");
+
+	start_item(xtn);
+
+	xtn.wr = 1'b0;
+
+	xtn.rst = 1'b0;
+
+	xtn.addr = addr_q[i];
+
+	finish_item(xtn);
+
+	`uvm_info(get_type_name(), $sformatf("READ addr = %0h",xtn.addr),UVM_LOW)
+
+     end
+
+endtask
+ 
+endclass
+
+ 
+class seq_read extends i2c_seqs_base;
+`uvm_object_utils(seq_read)
+i2c_xtn xtn;
+int temp=128;
+
+
+function new(string name="seq_read");
+super.new(name);
+endfunction
+
+task pre_body();
+        xtn = i2c_xtn::type_id::create("xtn");
+endtask
+
+virtual task body();
+
+      for(int i = 0; i < temp; i++) begin
+
+            start_item(xtn);
+            assert(xtn.randomize() with {
+                                    rst == 0;
+                                    wr == 0;});
+	`uvm_info("DEBUB IN SEQS1",$sformatf("RANDOMIZED THE DATA"),UVM_NONE)
+
+            finish_item(xtn);
+        end
+
+  endtask
+endclass
+class seq_read extends i2c_seqs_base;
+`uvm_object_utils(seq_read)
+i2c_xtn xtn;
+int temp=128;
+
+
+function new(string name="seq_read");
+super.new(name);
+endfunction
+
+task pre_body();
+        xtn = i2c_xtn::type_id::create("xtn");
+endtask
+
+virtual task body();
+
+      for(int i = 0; i < temp; i++)	begin
+
+            start_item(xtn);
+            assert(xtn.randomize() with {
+                                
+                                    wr == 0;});
+	`uvm_info("DEBUG IN SEQS_READ",$sformatf("RANDOMIZED THE DATA"),UVM_NONE)
+
+            finish_item(xtn);
+        end
+
+  endtask
+endclass
+class i2c_xtn extends uvm_sequence_item;
+`uvm_object_utils(i2c_xtn)
+
+rand logic wr ;
+ logic rst ;
+rand logic[6:0] addr;
+rand logic[7:0] din;
+
+logic[7:0] datard;
+logic done;
+
+
+virtual function string convert2string();
+
+ string result =  $sformatf("wr = %0d rst= %0d addr = %0d din = %0d datard = %0d done = %0d", wr,rst,addr,din,datard,done);
+
+ return result;
+
+ endfunction
+
+function new (string name="i2c_xtn");
+super.new(name);
+endfunction
+
+/*function void  do_print (uvm_printer printer);
+    super.do_print(printer);
+
+
+  	  //       	starting name    bitstream value     size       radix for printing
+         printer.print_field( "addr", this.addr, 7, UVM_DEC );
+   	 printer.print_field( "wr", this.wr,'1, UVM_DEC );
+   	 printer.print_field( "din",this.din, 8, UVM_DEC );
+	 printer.print_field( "datard", this.datard, 1, UVM_DEC);
+	 printer.print_field( "done",  this.done, 1, UVM_DEC );
+
+    
+
+endfunction
+*/
+
+
+endclass
+
+
+
+class i2c_seqs extends i2c_seqs_base;
+
+i2c_xtn xtn;
+int temp=128;
+
+`uvm_object_utils(i2c_seqs)
+
+function new(string name ="i2c_seqs");
+	super.new(name);
+endfunction
+
+
+task pre_body();
+	xtn=i2c_xtn::type_id::create("xtn");
+endtask
+
+virtual task body();
+	`uvm_info("SEQ", "=== SEQUENCE BODY STARTED ===", UVM_LOW) 	
+	//	xtn=i2c_xtn::type_id::create("xtn");
+		for(int i=0;i<temp;i++)
+		begin
+	
+ `uvm_info("SEQ", $sformatf("Starting xtn %0h", i), UVM_LOW)
+			start_item(xtn);
+			assert(xtn.randomize() with {wr==1 ;});
+			`uvm_info("DEBUB IN SEQS",$sformatf("RANDOMIZED THE DATA"),UVM_NONE)
+
+			finish_item(xtn);
+		end
+
+endtask
+
+endclass
+
+
+class i2c_driver extends uvm_driver #(i2c_xtn);
+
+`uvm_component_utils(i2c_driver)
+
+function new(string name= "i2c_driver" ,uvm_component parent);
+  super.new(name,parent);
+endfunction
+
+virtual i2c_if vif;
+
+i2c_xtn xtn;
+
+virtual function void build_phase(uvm_phase phase);
+
+  super.build_phase(phase);
+
+	if(!uvm_config_db #(virtual i2c_if):: get(this ,"","vif",vif))
+		`uvm_fatal("Driver","Cannot get Vif?")
+
+endfunction
+
+virtual task run_phase(uvm_phase phase);
+  super.run_phase(phase);
+  
+  `uvm_info("DEBUG IN DRIVER",$sformatf("Hello from Driver!"),UVM_NONE)
+
+forever
+  begin
+    `uvm_info("DRIVER", "Waiting for item...", UVM_NONE)
+	seq_item_port.get_next_item(xtn);
+
+	`uvm_info("DRIVER", $sformatf("Got item: wr=%0h din=%0h addr=%0h ", xtn.wr,xtn.din,xtn.addr), UVM_NONE)
+	 if(xtn.rst == 1) begin
+	`uvm_info("DEBUG IN DRIVER",$sformatf("Hello from Driver task!"),UVM_NONE)
+
+	   vif.rst <= 1;
+           vif.wr <= 0;
+           vif.addr <= 0;
+           vif.din <= 0;
+           repeat(2) begin
+           @(posedge vif.clk);
+           end
+           vif.rst <= 0;
+  end
+  	 else begin
+           //vif.rst <= 0;
+	   vif.wr <= xtn.wr;
+           vif.addr <= xtn.addr;
+           vif.din <= xtn.din;
+           @(posedge vif.done);
+         end
+        #1step;
+
+	seq_item_port.item_done();
+  end
+endtask
+
+// function void report_phase(uvm_phase phase);
+//    `uvm_info(get_type_name(), $sformatf("Report: I2C driver sent %0h transactions", vif), UVM_LOW)
+//  endfunction
+
+
+endclass
+
+
+
+class i2c_monitor extends uvm_monitor;
+`uvm_component_utils(i2c_monitor)
+
+virtual i2c_if vif;
+
+uvm_analysis_port#(i2c_xtn)mon_port;
+
+i2c_xtn xtn;
+
+function new(string name="i2c_monitor",uvm_component parent);
+	super.new(name,parent);
+
+	xtn=i2c_xtn::type_id::create("xtn");
+	mon_port=new("mon_port",this);
+
+endfunction
+
+virtual function void build_phase(uvm_phase phase);
+
+	super.build_phase(phase);
+	
+	if(!uvm_config_db#(virtual i2c_if)::get(this,"","vif",vif))
+		`uvm_fatal("Monitor","Cannot get vif in Monitor?")
+
+endfunction
+
+virtual task run_phase(uvm_phase phase);
+	super.run_phase(phase);
+	//forever begin
+	//	collect_data();
+	//	end
+	
+//endtask
+
+//`uvm_info("I2C DEBUG FROM MONITOR", $sformatf("Monitoring in monitor"), UVM_NONE)
+        forever
+		 begin
+		//`uvm_info("I2C DEBUG FROM MONITOR", $sformatf("Monitoring in monitor task"), UVM_NONE)
+
+	//	xtn = i2c_xtn::type_id::create("xtn");
+            @(posedge vif.clk);
+            if(vif.rst == 1) begin 
+                xtn.rst = 1;
+                mon_port.write(xtn);
+            end
+            else begin
+            @(posedge vif.done);
+		#1ns;
+	xtn = i2c_xtn::type_id::create("xtn");
+
+            xtn.rst = 0;
+            xtn.wr = vif.wr;
+            xtn.addr = vif.addr;
+            xtn.din = vif.din;
+
+//	wait(vif.done==1'b1);
+            xtn.done = vif.done;
+            xtn.datard = vif.datard;
+            #1step;
+//	#10ns;
+//	`uvm_info("DEBUG FROM I2C MONITOR AFTER DATA", $sformatf("Monitoring in monitor task : wr=%0h addr=%0h din=%0h",xtn.wr,xtn.addr,xtn.din), UVM_NONE)
+	//	xtn = i2c_xtn::type_id::create("xtn");  // Fresh clone
+    	//	$cast(xtn, xtn.clone());       
+            mon_port.write(xtn); 
+	//	@(negedge vif.done);
+            end
+            
+        end
+endtask
+	
+	
+endclass
+
+
+
+
+class spi_driver extends uvm_driver #(spi_transaction);
+	`uvm_component_utils(spi_driver)
+  virtual spi_if vif1;
+
+  function new(string name , uvm_component parent);
+	super.new(name,parent);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+	super.build_phase(phase);
+	`uvm_info(get_type_name(), "SPI Driver build phase", UVM_NONE);
+	if(!(uvm_config_db #(virtual spi_if)::get(this,"","spi_vif",vif1)))
+		`uvm_fatal(get_type_name(), "driver did not get virtual interface")
+  endfunction
+
+  virtual task run_phase(uvm_phase phase);
+	 spi_transaction tx;
+	`uvm_info(get_type_name(), "SPI Driver run_phase task", UVM_LOW)
+
+	vif1.cb_spi_driver.rst <= 1'b1;
+	repeat(10)@(vif1.cb_spi_driver);
+	vif1.cb_spi_driver.rst <= 1'b0;
+       	
+	forever begin
+	  seq_item_port.get_next_item(tx);
+	  drive_spi_transaction(tx);
+	  seq_item_port.item_done();
+	end
+   endtask
+
+  virtual task drive_spi_transaction(spi_transaction tx);
+	`uvm_info(get_type_name(),$sformatf("driving transactions din = %0h", tx.din),UVM_LOW)
+	vif1.cb_spi_driver.din <= tx.din;  // put the data
+	// start the transafer
+	vif1.cb_spi_driver.newd <= 1'b1;
+	repeat(22)@(vif1.cb_spi_driver);
+	vif1.cb_spi_driver.newd <= 1'b0;
+
+	wait(vif1.cb_spi_driver.done == 1'b1);
+	`uvm_info(get_type_name(), "SPI Transaction completed",UVM_LOW)
+  endtask
+endclass  
+class spi_sequencer extends uvm_sequencer#(spi_transaction);
+
+`uvm_component_utils(spi_sequencer)
+
+function new(string name="spi_sequencer",uvm_component parent);
+	super.new(name,parent);
+endfunction
+endclass
+class spi_agent extends uvm_agent;
+	`uvm_component_utils(spi_agent)
+  
+  
+
+  spi_driver drv;
+  spi_monitor mon;
+spi_sequencer seqr;
+ function new(string name , uvm_component parent);
+	super.new(name , parent);
+ endfunction
+
+ function void build_phase(uvm_phase phase);
+	super.build_phase(phase);
+	`uvm_info(get_type_name(), "SPI AGENT Build phase", UVM_NONE)
+	drv = spi_driver::type_id::create("drv",this);
+	mon = spi_monitor::type_id::create("mon",this);
+	seqr = spi_sequencer::type_id::create("seqr",this);
+ endfunction
+
+ function void connect_phase(uvm_phase phase);
+	super.connect_phase(phase);
+	`uvm_info(get_type_name(),"SPI AGENT Connect phase", UVM_NONE)
+	drv.seq_item_port.connect(seqr.seq_item_export);
+	`uvm_info(get_type_name(), "Driver and sequencer connection is done",UVM_NONE)
+ endfunction
+endclass
+class spi_sequence extends uvm_sequence #(spi_transaction);
+	`uvm_object_utils(spi_sequence)
+
+  function new(string name = "spi_sequence");
+	super.new(name);
+  endfunction
+
+  virtual task body();
+	spi_transaction tx;
+
+	repeat(10) begin
+	  tx = spi_transaction::type_id::create("tx");
+	  start_item(tx);
+	  if(!tx.randomize())begin
+		`uvm_error(get_type_name(), "randomization failed") end
+	  else begin
+		`uvm_info(get_type_name(), $sformatf("generated din = %0h", tx.din), UVM_NONE) end
+	  finish_item(tx);
+	end
+  endtask
+endclass
+
+class spi_seq1 extends spi_sequence ;
+`uvm_object_utils(spi_seq1)
+
+function new(string name = "spi_seq1");
+	super.new(name);
+  endfunction
+
+  virtual task body();
+	spi_transaction tx;
+
+	repeat(2) begin
+	  tx = spi_transaction::type_id::create("tx");
+	  start_item(tx);
+
+	//assert(xtn.randomize() with {soft din inside {[12'h000 : 12'h320]};});
+
+
+	assert(tx.randomize() with {din inside {[12'h000 : 12'h320]};});
+		`uvm_info("DEBUG IN SEQS1", $sformatf("RANDOMIZED THE DATA: din = 12'd%0d", tx.din), UVM_NONE)	
+	  
+		`uvm_info(get_type_name(), $sformatf("generated din = %0d", tx.din), UVM_LOW)
+	 
+	  finish_item(tx);
+	end
+  endtask
+endclass
+
+class spi_seq2 extends spi_sequence;
+`uvm_object_utils(spi_seq2)
+
+function new(string name = "spi_seq2");
+	super.new(name);
+  endfunction
+
+  virtual task body();
+	spi_transaction tx;
+
+	repeat(2) begin
+	  tx = spi_transaction::type_id::create("tx");
+	  start_item(tx);
+
+	//assert(tx.randomize() with {din inside {[12'h321 : 12'h7D0]};});
+
+
+	assert(tx.randomize() with {din inside {[12'hDAD : 12'hFFF]};});
+		`uvm_info("DEBUG IN SEQS2 FOR MID RANGE", $sformatf("RANDOMIZED THE DATA: din = 12'd%0d", tx.din), UVM_NONE)	
+	  
+		`uvm_info(get_type_name(), $sformatf("generated din = %0d", tx.din), UVM_LOW)
+	 
+	  finish_item(tx);
+	end
+  endtask
+endclass
+
+
+class spi_seq5 extends spi_sequence;
+`uvm_object_utils(spi_seq5)
+
+function new(string name = "spi_seq5");
+	super.new(name);
+  endfunction
+
+  virtual task body();
+	spi_transaction tx;
+
+	repeat(2) begin
+	  tx = spi_transaction::type_id::create("tx");
+	  start_item(tx);
+
+	//assert(tx.randomize() with {din inside {[12'h7D1 : 12'hDAC]};});
+
+
+	assert(tx.randomize() with {din inside {[12'h7D1 : 12'hDAC]};});
+		`uvm_info("DEBUG IN SEQS5 FOR MAX RANGE", $sformatf("RANDOMIZED THE DATA: din = 12'd%0d", tx.din), UVM_NONE)	
+	  
+		`uvm_info(get_type_name(), $sformatf("generated din = %0d", tx.din), UVM_LOW)
+	 
+	  finish_item(tx);
+	end
+  endtask
+endclass
+
+class spi_transaction extends uvm_sequence_item;
+	`uvm_object_utils(spi_transaction)
+
+  rand logic [11:0] din;
+  logic [11:0] dout;
+logic newd;
+logic rst;
+
+
+ function new(string name = "spi_transaction");
+	super.new(name);
+ endfunction
+endclass
+
+class spi_monitor extends uvm_monitor;
+	`uvm_component_utils(spi_monitor)
+  virtual spi_if vif2;
+  uvm_analysis_port #(spi_transaction) mon_ap;
+
+  function new(string name , uvm_component parent);
+	super.new(name , parent);
+	mon_ap = new("mon_ap",this);
+  endfunction
+
+  function void build_phase(uvm_phase phase);
+	super.build_phase(phase);
+	`uvm_info(get_type_name(), "SPI MONITOR Build phase", UVM_LOW)
+	if(!(uvm_config_db #(virtual spi_if)::get(this,"","spi_vif",vif2)))
+	   `uvm_fatal(get_type_name(),"monitor has not got virtual interface in config db")
+  endfunction
+
+ virtual task run_phase(uvm_phase phase);
+	spi_transaction tx;
+	forever begin
+	`uvm_info(get_type_name(),"Monitoring the data",UVM_LOW)
+	wait(vif2.cb_spi_monitor.done == 1'b1);
+
+	tx = spi_transaction::type_id::create("tx");
+	tx.din = vif2.cb_spi_monitor.din;
+	tx.dout = vif2.cb_spi_monitor.dout;
+	`uvm_info(get_type_name(),$sformatf("Monitored data din = %0h dout = %0h", tx.din,tx.dout), UVM_LOW)
+	mon_ap.write(tx);
+	wait(vif2.cb_spi_monitor.done == 1'b0);
+  	end
+ endtask
+endclass
